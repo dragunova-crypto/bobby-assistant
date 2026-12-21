@@ -1,10 +1,13 @@
+# Render Blueprint — gary_web
+# Сервис bobby-assistant: веб-интерфейс Боби + Серёга (форвард) + витрина Натали
 services:
   - type: web
     name: gary-web
     runtime: python
     plan: free                # потом можно поднять до starter
+    rootDir: bobby_tg         # сервис собирается и запускается внутри этой папки
     buildCommand: pip install -r requirements.txt
-    startCommand: python bobby_tg/server.py
+    startCommand: python server.py
     healthCheckPath: /
     envVars:
       - key: PYTHON_VERSION
