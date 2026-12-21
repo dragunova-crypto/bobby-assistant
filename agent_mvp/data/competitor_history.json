@@ -1,0 +1,23 @@
+[
+  {
+    "url": "https://www.mvideo.ru",
+    "captured_at": "2026-12-14T19:01:50.496552+00:00",
+    "products": [],
+    "blocked": true,
+    "page_title": "Безопасные платежи"
+  },
+  {
+    "url": "https://www.dns-shop.ru",
+    "captured_at": "2026-12-14T19:02:11.137393+00:00",
+    "products": [],
+    "blocked": true,
+    "page_title": "HTTP 403"
+  },
+  {
+    "url": "https://www.eldorado.ru",
+    "captured_at": "2026-12-14T19:02:31.674794+00:00",
+    "products": [],
+    "blocked": true,
+    "page_title": "Безопасные платежи"
+  }
+]

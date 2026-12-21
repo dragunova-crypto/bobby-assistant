@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: gary-web
+    runtime: python
+    plan: free                # потом можно поднять до starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bobby_tg/server.py
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11"
+      - key: RANVIK_API_KEY
+        sync: false           # ключ Серёги — вписать в дашборде Render
+      - key: GIGACHAT_API_KEY
+        sync: false           # ключ Гари — вписать в дашборде Render
+      - key: BIG_MODEL_ENABLED
+        value: "true"

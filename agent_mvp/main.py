@@ -1,0 +1,640 @@
+"""
+Серёга — универсальный анализ документов, версия 4.1.
+
+Сценарии (выбирает пользователь на странице):
+  annual   — сравнение за год с конкурентами, оценка потенциала, план развития;
+  forecast — прогноз за квартал / полугодие / 9 мес по году, прогноз итогов года, мероприятия;
+  both     — оба сценария параллельно.
+
+Показатели: выбирает пользователь (чипы на странице) либо вписывает вручную
+в поле «Другое…» — модель дополняет перечень сама.
+Калибровка (EXPECTED_FACTS / EXPECTED_SCALE) — опциональна: без неё работают
+общие границы разумности и арбитраж моделью.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import math
+import os
+import re
+import threading
+import time
+import traceback
+import uuid
+from typing import Optional
+
+import fitz  # PyMuPDF
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
+
+# --- конфигурация ---------------------------------------------------------------
+try:
+    import config as cfg
+except Exception:
+    cfg = None
+
+
+def _cfg(name: str, default):
+    return getattr(cfg, name, default) if cfg else default
+
+
+BIG_MODEL_API_KEY = _cfg("BIG_MODEL_API_KEY", os.getenv("RANVIK_API_KEY", ""))
+BIG_MODEL_BASE_URL = _cfg("BIG_MODEL_BASE_URL", "https://api.ranvik.ru").rstrip("/")
+BIG_MODEL_NAME = _cfg("BIG_MODEL_NAME", "claude-sonnet-5")
+BIG_MODEL_ENABLED = _cfg("BIG_MODEL_ENABLED", True)
+EXPECTED_SCALE = _cfg("EXPECTED_SCALE", {}) or {}
+EXPECTED_FACTS = _cfg("EXPECTED_FACTS", {}) or {}
+EBITDA_CALC_COMPANIES = _cfg("EBITDA_CALC_COMPANIES", ()) or ()
+
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
+DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1")
+
+app = FastAPI()
+JOBS = {}
+_JOBS_LOCK = threading.Lock()
+
+# --- справочник показателей ------------------------------------------------------
+METRICS = {
+    "sales": {
+        "label": "Объём продаж (товарооборот)", "units": "млн руб.",
+        "synonyms": ["объём продаж", "объем продаж", "товарооборот",
+                     "розничные продажи", "продажи"],
+        "sanity": (100, 100_000_000),
+    },
+    "revenue": {
+        "label": "Выручка", "units": "млн руб.",
+        "synonyms": ["выручка", "чистая выручка", "total revenue"],
+        "sanity": (100, 100_000_000),
+    },
+    "ebitda": {
+        "label": "EBITDA", "units": "млн руб.",
+        "synonyms": ["ebitda"],
+        "sanity": (10, 10_000_000),
+    },
+    "net_profit": {
+        "label": "Чистая прибыль (убыток)", "units": "млн руб.",
+        "synonyms": ["чистая прибыль", "чистый убыток", "чистая (убыток)"],
+        "sanity": (-1_000_000, 10_000_000),
+    },
+    "operating_profit": {
+        "label": "Операционная прибыль", "units": "млн руб.",
+        "synonyms": ["операционная прибыль", "прибыль от операционной"],
+        "sanity": (10, 10_000_000),
+    },
+    "capex": {
+        "label": "Capex (кап. расходы)", "units": "млн руб.",
+        "synonyms": ["capex", "капитальные расходы", "инвестиции в основные"],
+        "sanity": (0, 5_000_000),
+    },
+    "debt": {
+        "label": "Долг (кредиты и займы)", "units": "млн руб.",
+        "synonyms": ["кредиты и займы", "долг", "заёмные средства", "заемные средства"],
+        "sanity": (0, 10_000_000),
+    },
+    "avg_check": {
+        "label": "Средний чек", "units": "руб.",
+        "synonyms": ["средний чек", "средний размер чека"],
+        "sanity": (10, 1_000_000),
+    },
+    "ebitda_margin": {
+        "label": "Рентабельность по EBITDA", "units": "%",
+        "synonyms": ["рентабельность по ebitda", "маржа ebitda", "ebitda margin"],
+        "sanity": (0, 100),
+    },
+}
+
+DEFAULT_METRICS = ["sales", "revenue", "ebitda", "net_profit"]
+
+# строки, которые никогда не дают кандидатов (мусор из чужих разделов отчёта)
+STOP_PATTERNS = [
+    r"основных средств",
+    r"инвестиционной деятельности",
+    r"финансовой деятельности",
+    r"операционной деятельности",
+    r"текущей деятельности",
+]
+
+INTERIM_MARKERS = ["6 мес", "полугод", "9 мес", "3 мес", "квартал", "полгода"]
+
+_NUM_GROUP = re.compile(r"\d{1,3}(?:[ \u00A0]\d{3})+(?:[.,]\d+)?")
+_NUM_PLAIN = re.compile(r"\d+(?:[.,]\d+)?")
+
+SCENARIO_PROMPTS = {
+    "annual": (
+        "Сценарий «Итоги года». Сделай по данным компаний: "
+        "1) сравнение показателей за последний полный отчётный год — кто лидер по каждому показателю; "
+        "2) оценку потенциала каждой компании — планы, инвестиционные программы, экспансия из текстов отчётов; "
+        "3) план развития (краткие рекомендации)."
+    ),
+    "forecast": (
+        "Сценарий «Прогноз». Сделай по данным компаний: "
+        "1) прогноз показателей на оставшиеся периоды текущего года (квартал, полугодие, 9 месяцев) "
+        "на основе имеющейся динамики — с оговоркой, что это оценка; "
+        "2) прогноз итогов года; "
+        "3) мероприятия — конкретные шаги для каждой компании."
+    ),
+    "both": (
+        "Сценарий «Оба параллельно». Сделай обе части: "
+        "Часть 1 — итоги года: сравнение за последний полный год, потенциал каждой компании, план развития. "
+        "Часть 2 — прогноз: квартал, полугодие, 9 месяцев, итоги года, мероприятия."
+    ),
+}
+
+
+# --- утилиты разбора чисел -------------------------------------------------------
+def _to_float(s):
+    s = s.replace("\u00A0", " ").replace(" ", "").replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _numbers_from_line(line):
+    """Числа строки. Групповые: «1 103 662 719» — группы по 3 цифры с одним
+    пробелом/nbsp между ними; двойной пробел считается границей колонки.
+    Если группа начинается коротким блоком (код формы «16», «25»), добавляем
+    вариант разбора без него."""
+    raw = []
+    for m in _NUM_GROUP.finditer(line):
+        grp = m.group(0).replace("\u00A0", " ")
+        v = _to_float(grp)
+        if v is not None:
+            raw.append(v)
+        toks = grp.split()
+        n = len(toks)
+        # скользящее окно по токенам группы: соседние значения в одной строке
+        # (текущее/предыдущее период) не теряются даже при слипшемся пробеле
+        for i in range(n):
+            for length in range(1, min(4, n - i) + 1):
+                seg = toks[i:i + length]
+                if not re.fullmatch(r"\d{1,3}", seg[0]):
+                    continue
+                if len(seg[0]) > 1 and seg[0].startswith("0"):
+                    continue
+                if not all(re.fullmatch(r"[1-9]\d{2}", t) for t in seg[1:]):
+                    continue
+                v2 = _to_float(" ".join(seg))
+                if v2 is not None:
+                    raw.append(v2)
+    for m in _NUM_PLAIN.finditer(line):
+        s = m.group(0)
+        if len(s) > 1 and s.startswith("0"):
+            continue
+        v = _to_float(s)
+        if v is not None:
+            raw.append(v)
+    return raw
+
+
+def _is_interim(line):
+    low = line.lower()
+    return any(k in low for k in INTERIM_MARKERS)
+
+
+def _year_in_line(line):
+    m = re.search(r"\b(20\d\d)\b", line)
+    return int(m.group(1)) if m else None
+
+
+def _is_noise_line(line):
+    low = line.lower()
+    return any(re.search(p, low) for p in STOP_PATTERNS)
+
+
+def extract_candidates(text, metric_key):
+    """Кандидаты значения показателя: числа из строк с упоминанием показателя."""
+    meta = METRICS.get(metric_key)
+    if not meta:
+        return []
+    syn = [s.lower() for s in meta["synonyms"]]
+    out = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        ln = line.strip()
+        if len(ln) < 4 or _is_noise_line(ln):
+            continue
+        low = ln.lower()
+        if not any(s in low for s in syn):
+            continue
+        nums = _numbers_from_line(ln)
+        if not nums:
+            continue
+        variants = []
+        for v in nums:
+            variants.append(v)
+            if v >= 1_000_000:  # тыс. руб. -> млн руб.
+                variants.append(round(v / 1000.0, 3))
+        out.append({
+            "values": sorted(set(variants)),
+            "line": ln[:220],
+            "lineno": lineno,
+            "interim": _is_interim(ln),
+            "year": _year_in_line(ln),
+        })
+    return out
+
+
+def harvest_plans(text, limit=24):
+    """Строки о планах/инвестициях/экспансии — для сценария «Итоги года»."""
+    keys = ["планирует", "план", "инвест", "экспан", "открытие", "развитие",
+            "строительств", "расширени", "приобрела", "стратегия"]
+    out = []
+    for line in text.splitlines():
+        ln = line.strip()
+        if len(ln) < 25:
+            continue
+        low = ln.lower()
+        if any(k in low for k in keys):
+            out.append(ln[:200])
+        if len(out) >= limit:
+            break
+    return out
+
+
+# --- выбор значения: факт -> диапазон -> арбитр -----------------------------------
+def _in_sanity(metric_key, v):
+    lo, hi = METRICS[metric_key]["sanity"]
+    return lo <= v <= hi
+
+
+def _flat_values(cands, metric_key):
+    out = []
+    for c in cands:
+        for v in c["values"]:
+            if _in_sanity(metric_key, v):
+                out.append((v, c))
+    return out
+
+
+def select_value(company, metric_key, cands, interim, arbiter):
+    vals = _flat_values(cands, metric_key)
+    if not vals:
+        return None
+    clow = company.lower()
+    # 1) факт — ближайшее к подтверждённому значению
+    fact = (EXPECTED_FACTS.get(clow) or {}).get(metric_key)
+    if fact is not None:
+        pool = [(v, c) for v, c in vals if c["interim"] == interim] or vals
+        v, c = min(pool, key=lambda t: abs(t[0] - fact))
+        if abs(v - fact) / max(abs(fact), 1.0) < 0.35:
+            return {"value": v, "source": "fact", "line": c["line"], "lineno": c["lineno"]}
+    # 2) эталонный диапазон
+    rng = (EXPECTED_SCALE.get(clow) or {}).get(metric_key)
+    if rng:
+        pool = [(v, c) for v, c in vals if rng[0] <= v <= rng[1] and c["interim"] == interim]
+        if not pool:
+            pool = [(v, c) for v, c in vals if rng[0] <= v <= rng[1]]
+        if pool:
+            center = (rng[0] + rng[1]) / 2.0
+            v, c = min(pool, key=lambda t: abs(t[0] - center))
+            return {"value": v, "source": "range", "line": c["line"], "lineno": c["lineno"]}
+    # 3) арбитраж моделью
+    pick = arbiter(company, metric_key, vals, interim)
+    if pick is not None:
+        return pick
+    return None
+
+
+def make_arbiter(log):
+    def arbiter(company, metric_key, vals, interim):
+        meta = METRICS[metric_key]
+        lines = []
+        seen = set()
+        for v, c in vals:
+            if c["line"] in seen:
+                continue
+            seen.add(c["line"])
+            lines.append(c["line"])
+            if len(lines) >= 8:
+                break
+        period = "за 6 мес / 9 мес / квартал" if interim else "за последний полный год"
+        prompt = (
+            "Ты — арбитр финансовых данных. В отчёте компании «%s» найдено несколько чисел "
+            "для показателя «%s». Выбери значение %s.\n"
+            "Строки отчёта:\n%s\n"
+            "Ответь только числом (в млн руб., если показатель в млн руб.; в процентах — если в процентах). "
+            "Если ни одно число не подходит — ответь НЕТ." %
+            (company, meta["label"], period, "\n".join("- " + s for s in lines))
+        )
+        try:
+            text = _chat_simple(prompt)
+        except Exception as e:
+            log("[ARBITER] модель недоступна: %s" % e)
+            return None
+        m = re.search(r"-?\d[\d\s]*(?:[.,]\d+)?", text.replace("\u00A0", " "))
+        if not m:
+            return None
+        v = _to_float(m.group(0))
+        if v is None:
+            return None
+        for cand_v, c in vals:
+            if abs(cand_v - v) <= max(abs(v) * 0.01, 0.5):
+                log("[ARBITER] %s/%s: выбрано %s (строка %s)" % (company, metric_key, v, c["lineno"]))
+                return {"value": cand_v, "source": "arbiter", "line": c["line"], "lineno": c["lineno"]}
+        return None
+    return arbiter
+
+
+# --- модели: Клауд (Ranvik) -> DeepSeek -> Ollama -----------------------------------
+def _post_chat(base_url, api_key, model, messages, timeout):
+    with httpx.Client(timeout=timeout) as client:
+        r = client.post(
+            base_url + "/v1/chat/completions",
+            headers={"Authorization": "Bearer " + api_key},
+            json={"model": model, "messages": messages, "temperature": 0.2,
+                  "max_tokens": 2500},
+        )
+        r.raise_for_status()
+        data = r.json()
+        return data["choices"][0]["message"]["content"]
+
+
+def _chat(messages, timeout=120.0, log=print):
+    chain = []
+    if BIG_MODEL_ENABLED and BIG_MODEL_API_KEY:
+        chain.append(("big", lambda: _post_chat(BIG_MODEL_BASE_URL, BIG_MODEL_API_KEY,
+                                                BIG_MODEL_NAME, messages, timeout)))
+    if DEEPSEEK_API_KEY:
+        chain.append(("deepseek", lambda: _post_chat(DEEPSEEK_BASE_URL, DEEPSEEK_API_KEY,
+                                                     DEEPSEEK_MODEL, messages, timeout)))
+    chain.append(("ollama", lambda: _post_chat(OLLAMA_URL, "ollama", OLLAMA_MODEL, messages, 60.0)))
+    errors = []
+    for name, fn in chain:
+        try:
+            out = fn()
+            if log:
+                log("[MODEL] %s ok" % name)
+            return out
+        except Exception as e:
+            errors.append("%s: %s" % (name, e))
+            if log:
+                log("[MODEL] %s недоступна: %s" % (name, e))
+    raise RuntimeError("нет доступных моделей: " + "; ".join(errors))
+
+
+def _chat_simple(prompt):
+    return _chat([{"role": "user", "content": prompt}], timeout=90.0, log=None)
+
+
+# --- график -----------------------------------------------------------------------
+def build_chart(table, companies):
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        plt.rcParams["font.family"] = ["DejaVu Sans"]
+    except Exception:
+        return None
+    metrics = [k for k, row in table.items()
+               if any(row.get(c) and isinstance(row[c].get("annual"), (int, float)) for c in companies)]
+    if not metrics:
+        return None
+    n = len(metrics)
+    cols = min(3, n)
+    rows = math.ceil(n / cols)
+    fig, axes = plt.subplots(rows, cols, figsize=(6 * cols, 4.5 * rows), squeeze=False)
+    colors = ["#7c6cf0", "#4ecdb4", "#f5a35c", "#e05c8a", "#5cb8f5", "#b88cf5"]
+    flat = [a for r in axes for a in r]
+    for i, mk in enumerate(metrics):
+        ax = flat[i]
+        vals, labels = [], []
+        for cname in companies:
+            cell = table[mk].get(cname) or {}
+            v = cell.get("annual")
+            vals.append(v if isinstance(v, (int, float)) else 0.0)
+            labels.append(cname if isinstance(v, (int, float)) else "нет данных")
+        ax.bar(labels, vals, color=colors[: len(labels)])
+        for x, v in enumerate(vals):
+            if v:
+                ax.text(x, v, format(v, ",.0f").replace(",", " "), ha="center", va="bottom", fontsize=9)
+        ax.set_title(METRICS[mk]["label"] + ", " + METRICS[mk]["units"], fontsize=11)
+        pos = [v for v in vals if v > 0]
+        if pos and min(pos) > 0 and max(pos) / min(pos) > 100:
+            ax.set_yscale("log")
+        ax.tick_params(axis="x", labelrotation=12, labelsize=9)
+    fig.tight_layout()
+    for k in range(n, len(flat)):
+        flat[k].axis("off")
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=130)
+    plt.close(fig)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+# --- конвейер задачи ---------------------------------------------------------------
+def _log_job(job_id, msg):
+    print("[JOB %s] %s" % (job_id, msg), flush=True)
+    with _JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if job:
+            job.setdefault("progress", []).append(msg)
+
+
+def run_job(job_id, companies, scenario, metric_keys, custom_metrics, user_query):
+    try:
+        log = lambda m: _log_job(job_id, m)
+        arbiter = make_arbiter(log)
+
+        # регистрируем пользовательские показатели
+        for cm in custom_metrics:
+            key = "custom_" + str(abs(hash(cm)) % 10**8)
+            METRICS.setdefault(key, {
+                "label": cm, "units": "—", "synonyms": [cm.lower()],
+                "sanity": (-1e13, 1e13),
+            })
+            if key not in metric_keys:
+                metric_keys.append(key)
+
+        # извлечение и выбор значений
+        table = {}
+        for mk in metric_keys:
+            meta = METRICS.get(mk)
+            if not meta:
+                continue
+            row = {}
+            for comp in companies:
+                cands = extract_candidates(comp["text"], mk)
+                annual = select_value(comp["name"], mk, cands, interim=False, arbiter=arbiter)
+                inter = select_value(comp["name"], mk, cands, interim=True, arbiter=arbiter)
+                cell = {}
+                if annual:
+                    cell["annual"] = annual["value"]
+                    cell["source"] = annual["source"]
+                if inter:
+                    cell["interim"] = inter["value"]
+                row[comp["name"]] = cell or None
+                log("[SELECT] %s/%s: год=%s период=%s (%s)" % (
+                    comp["name"], mk, cell.get("annual"), cell.get("interim"),
+                    cell.get("source", "нет данных")))
+            table[mk] = row
+
+        # данные для модели
+        data = {"companies": [], "table": table}
+        for comp in companies:
+            entry = {"name": comp["name"]}
+            if scenario in ("annual", "both"):
+                entry["plans"] = harvest_plans(comp["text"])
+            entry["interim_context"] = [
+                c["line"] for mk in metric_keys
+                for c in extract_candidates(comp["text"], mk) if c["interim"]
+            ][:12]
+            data["companies"].append(entry)
+
+        scen_text = SCENARIO_PROMPTS.get(scenario, SCENARIO_PROMPTS["annual"])
+        prompt = (
+            "Ты — финансовый аналитик. Пользователь загрузил отчёты компаний.\n"
+            "Запрос пользователя: «" + (user_query or "") + "»\n" +
+            scen_text + "\n\n"
+            "Извлечённые данные (JSON):\n" + json.dumps(data, ensure_ascii=False)[:12000] +
+            "\n\nПравила: опирайся только на приведённые данные; если показателя нет — пиши «нет данных», "
+            "не выдумывай; рост/падение считай по парам значений текущий/предыдущий период.\n"
+            'Ответь строго в JSON: {"sections": [{"title": "...", "text": "..."}], '
+            '"leaders": {"<показатель>": "<компания>"}, "summary": "..."} — без markdown-обёрток.'
+        )
+        log("[MODEL] обращение к большой модели…")
+        raw = _chat([{"role": "user", "content": prompt}], log=log)
+        narrative = None
+        try:
+            m = re.search(r"\{.*\}", raw, re.S)
+            narrative = json.loads(m.group(0)) if m else None
+        except Exception:
+            narrative = None
+        if not narrative:
+            narrative = {"sections": [{"title": "Ответ модели", "text": raw[:4000]}],
+                         "leaders": {}, "summary": ""}
+
+        chart_png = build_chart(table, [c["name"] for c in companies])
+        result = {
+            "scenario": scenario,
+            "companies": [c["name"] for c in companies],
+            "metrics_used": [METRICS[mk]["label"] for mk in metric_keys if mk in METRICS],
+            "table": table,
+            "narrative": narrative,
+            "chart_png": chart_png,
+        }
+        with _JOBS_LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["result"] = result
+                JOBS[job_id]["status"] = "done"
+        log("Готово.")
+    except Exception as e:
+        traceback.print_exc()
+        with _JOBS_LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["status"] = "error"
+                JOBS[job_id]["error"] = type(e).__name__ + ": " + str(e)
+
+
+# --- эндпоинты ----------------------------------------------------------------------
+@app.get("/sergei_health")
+def health():
+    return {"ok": True}
+
+
+def _parse_custom(s):
+    return [p.strip() for p in re.split(r"[;,]", s or "") if p.strip()][:6]
+
+
+@app.post("/analyzereports_start")
+async def analyzereports_start(
+    query: str = Form(""),
+    scenario: str = Form("annual"),
+    metrics: str = Form("[]"),
+    custom_metrics: str = Form(""),
+    names: str = Form("[]"),
+    files: list[UploadFile] = File(default=[]),
+):
+    try:
+        metric_keys = json.loads(metrics)
+        if not isinstance(metric_keys, list):
+            metric_keys = list(DEFAULT_METRICS)
+    except Exception:
+        metric_keys = list(DEFAULT_METRICS)
+    metric_keys = [k for k in metric_keys if k in METRICS or k.startswith("custom_")]
+    if not metric_keys and not _parse_custom(custom_metrics):
+        metric_keys = list(DEFAULT_METRICS)
+    if scenario not in ("annual", "forecast", "both"):
+        scenario = "annual"
+
+    try:
+        nm = json.loads(names)
+    except Exception:
+        nm = []
+
+    companies = []
+    for i, f in enumerate(files):
+        raw = await f.read()
+        if not raw:
+            continue
+        try:
+            doc = fitz.open(stream=raw, filetype="pdf")
+            text = "\n".join(page.get_text() for page in doc)
+            doc.close()
+        except Exception:
+            text = ""
+        if not text.strip():
+            raise HTTPException(400, "Не удалось извлечь текст из " + (f.filename or "файла"))
+        cname = nm[i] if i < len(nm) and nm[i] else (f.filename or "Файл %d" % (i + 1))
+        companies.append({"name": cname[:60], "text": text})
+
+    if not companies:
+        raise HTTPException(400, "Не передано ни одного документа")
+    if len(companies) > 6:
+        companies = companies[:6]
+
+    job_id = "job_%s_%s" % (time.strftime("%Y%m%d_%H%M%S"), str(uuid.uuid4())[:4])
+    with _JOBS_LOCK:
+        JOBS[job_id] = {"status": "running", "progress": ["Старт анализа"],
+                        "started": time.time(), "result": None, "error": None}
+    threading.Thread(
+        target=run_job,
+        args=(job_id, companies, scenario, metric_keys,
+              _parse_custom(custom_metrics), query or ""),
+        daemon=True,
+    ).start()
+    return {"job_id": job_id}
+
+
+@app.get("/analysis_status/{job_id}")
+def analysis_status(job_id: str):
+    with _JOBS_LOCK:
+        job = JOBS.get(job_id)
+        if not job:
+            raise HTTPException(404, "задача не найдена")
+        out = {"status": job["status"],
+               "progress": job.get("progress", []),
+               "elapsed": round(time.time() - job.get("started", time.time()))}
+        if job["status"] == "done":
+            out["result"] = job["result"]
+        if job["status"] == "error":
+            out["error"] = job.get("error", "")
+    return JSONResponse(out)
+
+
+@app.post("/analyzereports")
+async def analyzereports_legacy(
+    query: str = Form(""),
+    scenario: str = Form("annual"),
+    metrics: str = Form("[]"),
+    custom_metrics: str = Form(""),
+    names: str = Form("[]"),
+    files: list[UploadFile] = File(default=[]),
+):
+    start = await analyzereports_start(query, scenario, metrics,
+                                       custom_metrics, names, files)
+    job_id = start["job_id"]
+    for _ in range(600):
+        st = analysis_status(job_id)
+        if st["status"] in ("done", "error"):
+            if st["status"] == "error":
+                raise HTTPException(500, st.get("error", "ошибка анализа"))
+            return st["result"]
+        time.sleep(2.0)
+    raise HTTPException(504, "анализ не завершился за отведённое время")

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Студия Натали</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh;
+    background: #11141c;
+    color: #e8eaf2;
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 48px 20px;
+  }
+  h1 { font-size: 30px; margin: 0 0 8px; }
+  .sub { color: #9aa3b5; margin: 0 0 40px; text-align: center; }
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 20px; width: 100%; max-width: 960px;
+  }
+  a.card {
+    display: block; text-decoration: none; color: inherit;
+    background: #1a1f2b; border: 1px solid #2a3145; border-radius: 16px;
+    padding: 24px; transition: transform .15s, border-color .15s;
+  }
+  a.card:hover { transform: translateY(-3px); border-color: #4f6df5; }
+  .card .emoji { font-size: 40px; }
+  .card h2 { margin: 12px 0 6px; font-size: 20px; }
+  .card p { margin: 0; color: #9aa3b5; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <h1>🧠 AI Студия Натали</h1>
+  <p class="sub">Три ассистента — выберите, с кем поработаем:</p>
+  <div class="grid">
+
+    <a class="card" href="gary.html">
+      <div class="emoji">🍳</div>
+      <h2>Гари</h2>
+      <p>Умная Кухня и Чат: рецепты, идеи блюд и свободное общение.</p>
+    </a>
+
+    <a class="card" href="reports.html">
+      <div class="emoji">📊</div>
+      <h2>Серёга</h2>
+      <p>Аналитик фин. отчётов: загрузите отчёты ритейлеров — он сравнит показатели.</p>
+    </a>
+
+    <a class="card" href="bobby.html">
+      <div class="emoji">🤝</div>
+      <h2>Бобби</h2>
+      <p>Представитель ООО «Транс-Логистик»: логистика и трудоустройство, отвечает по базе знаний.</p>
+    </a>
+
+  </div>
+</body>
+</html>
