@@ -1,5 +1,5 @@
 """
-Серёга — универсальный анализ документов, версия 4.1.
+Серёга — универсальный анализ документов, версия 4.2.
 
 Сценарии (выбирает пользователь на странице):
   annual   — сравнение за год с конкурентами, оценка потенциала, план развития;
@@ -8,8 +8,17 @@
 
 Показатели: выбирает пользователь (чипы на странице) либо вписывает вручную
 в поле «Другое…» — модель дополняет перечень сама.
-Калибровка (EXPECTED_FACTS / EXPECTED_SCALE) — опциональна: без неё работают
-общие границы разумности и арбитраж моделью.
+Калибровка (EXPECTED_FACTS / EXPECTED_SCALE / EXPECTED_FACTS_6M) — опциональна:
+без неё работают общие границы разумности и арбитраж моделью.
+
+Новое в 4.2:
+  - единицы определяются по шапкам страниц («в тысячах…» / «в миллионах…»),
+    денежные значения приводятся к МИЛЛИОНАМ руб.;
+  - период документа определяется автоматически (годовой / промежуточный 6 мес);
+    для промежуточных отчётов факты берутся из EXPECTED_FACTS_6M;
+  - числа в скобках распознаются как убытки (отрицательные значения);
+  - анти-ловушки: сегменты сетей Х5 и примечание Магнита о рекламе/упаковке
+    отсекаются стоп-листом и продублированы в промптах.
 """
 
 from __future__ import annotations
@@ -38,7 +47,7 @@ except Exception:
     cfg = None
 
 
-def _cfg(name: str, default):
+def _cfg(name, default):
     return getattr(cfg, name, default) if cfg else default
 
 
@@ -48,6 +57,7 @@ BIG_MODEL_NAME = _cfg("BIG_MODEL_NAME", "claude-sonnet-5")
 BIG_MODEL_ENABLED = _cfg("BIG_MODEL_ENABLED", True)
 EXPECTED_SCALE = _cfg("EXPECTED_SCALE", {}) or {}
 EXPECTED_FACTS = _cfg("EXPECTED_FACTS", {}) or {}
+EXPECTED_FACTS_6M = _cfg("EXPECTED_FACTS_6M", {}) or {}
 EBITDA_CALC_COMPANIES = _cfg("EBITDA_CALC_COMPANIES", ()) or ()
 
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
@@ -80,7 +90,8 @@ METRICS = {
     },
     "net_profit": {
         "label": "Чистая прибыль (убыток)", "units": "млн руб.",
-        "synonyms": ["чистая прибыль", "чистый убыток", "чистая (убыток)"],
+        "synonyms": ["чистая прибыль", "чистый убыток", "прибыль за период",
+                     "убыток за период", "чистая (убыток)"],
         "sanity": (-1_000_000, 10_000_000),
     },
     "operating_profit": {
@@ -112,17 +123,39 @@ METRICS = {
 
 DEFAULT_METRICS = ["sales", "revenue", "ebitda", "net_profit"]
 
-# строки, которые никогда не дают кандидатов (мусор из чужих разделов отчёта)
+# строки, которые никогда не дают кандидатов (мусор из чужих разделов отчёта).
+# пятерочка/перекресток/чижик — сегменты Х5; реклама/упаковка — примечание Магнита
+# о выручке с побочными доходами (Прим. 24 годового и 6-мес отчетов).
 STOP_PATTERNS = [
     r"основных средств",
     r"инвестиционной деятельности",
     r"финансовой деятельности",
     r"операционной деятельности",
     r"текущей деятельности",
+    r"пят[её]рочк",
+    r"пятерочк",
+    r"перекр[её]сток",
+    r"чижик",
+    r"карусель",
+    r"реклама",
+    r"упаковк",
+    r"на\s+акцию",
+    r"дивиденд",
 ]
 
-INTERIM_MARKERS = ["6 мес", "полугод", "9 мес", "3 мес", "квартал", "полгода"]
+INTERIM_MARKERS = ["6 мес", "полугод", "9 мес", "3 мес", "квартал", "полгода",
+                   "шесть месяцев", "три месяца", "девять месяцев"]
 
+# признаки промежуточного (квартального/полугодового) отчёта в целом
+DOC_INTERIM_KEYS = ["промежуточн", "шесть месяцев", "полугод", "6 мес",
+                    "9 мес", "три месяца"]
+
+# шапки единиц на страницах отчётов
+UNIT_TH = re.compile(r"в\s+тысячах(?:\s+\S+)*?\s*(?:руб|рубл)|в\s+тыс\.?\s*(?:руб|рубл)", re.I)
+UNIT_MLN = re.compile(r"в\s+миллионах(?:\s+\S+)*?\s*(?:руб|рубл)|в\s+млн\s*(?:руб|рубл)", re.I)
+
+_NUM_NEG = re.compile(
+    r"\((\d{1,3}(?:[ \u00A0]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\)")
 _NUM_GROUP = re.compile(r"\d{1,3}(?:[ \u00A0]\d{3})+(?:[.,]\d+)?")
 _NUM_PLAIN = re.compile(r"\d+(?:[.,]\d+)?")
 
@@ -160,9 +193,16 @@ def _to_float(s):
 def _numbers_from_line(line):
     """Числа строки. Групповые: «1 103 662 719» — группы по 3 цифры с одним
     пробелом/nbsp между ними; двойной пробел считается границей колонки.
+    Числа в скобках — это убытки: добавляем и отрицательный, и положительный
+    вариант (скобки могут оказаться частью соседней колонки).
     Если группа начинается коротким блоком (код формы «16», «25»), добавляем
     вариант разбора без него."""
     raw = []
+    for m in _NUM_NEG.finditer(line):
+        v = _to_float(m.group(1))
+        if v is not None and abs(v) > 1:
+            raw.append(-abs(v))
+            raw.append(abs(v))
     for m in _NUM_GROUP.finditer(line):
         grp = m.group(0).replace("\u00A0", " ")
         v = _to_float(grp)
@@ -170,8 +210,6 @@ def _numbers_from_line(line):
             raw.append(v)
         toks = grp.split()
         n = len(toks)
-        # скользящее окно по токенам группы: соседние значения в одной строке
-        # (текущее/предыдущее период) не теряются даже при слипшемся пробеле
         for i in range(n):
             for length in range(1, min(4, n - i) + 1):
                 seg = toks[i:i + length]
@@ -209,15 +247,32 @@ def _is_noise_line(line):
     return any(re.search(p, low) for p in STOP_PATTERNS)
 
 
+def is_interim_doc(text):
+    """Промежуточный отчёт (6 мес / квартал) или годовой."""
+    low = text[:6000].lower()
+    if any(k in low for k in DOC_INTERIM_KEYS):
+        return True
+    return text.lower().count("промежуточн") >= 3
+
+
 def extract_candidates(text, metric_key):
-    """Кандидаты значения показателя: числа из строк с упоминанием показателя."""
+    """Кандидаты значения показателя: числа из строк с упоминанием показателя.
+    Единицы берутся из ближайшей шапки страницы выше по тексту. Денежные
+    показатели при известном масштабе «в тысячах» приводятся к млн руб.
+    (в списке остаётся только приведённое значение)."""
     meta = METRICS.get(metric_key)
     if not meta:
         return []
     syn = [s.lower() for s in meta["synonyms"]]
+    money = meta["units"] == "млн руб."
     out = []
+    unit = None  # 1000.0 — «в тысячах», 1.0 — «в миллионах», None — не определено
     for lineno, line in enumerate(text.splitlines(), 1):
         ln = line.strip()
+        if UNIT_TH.search(ln):
+            unit = 1000.0
+        elif UNIT_MLN.search(ln):
+            unit = 1.0
         if len(ln) < 4 or _is_noise_line(ln):
             continue
         low = ln.lower()
@@ -226,17 +281,26 @@ def extract_candidates(text, metric_key):
         nums = _numbers_from_line(ln)
         if not nums:
             continue
-        variants = []
+        variants = set()
         for v in nums:
-            variants.append(v)
-            if v >= 1_000_000:  # тыс. руб. -> млн руб.
-                variants.append(round(v / 1000.0, 3))
+            if unit == 1000.0 and money:
+                if abs(v) > 1:
+                    variants.add(round(v / 1000.0, 3))
+            elif unit == 1.0:
+                variants.add(v)
+            else:
+                variants.add(v)
+                if abs(v) >= 1_000_000:
+                    variants.add(round(v / 1000.0, 3))
+        if not variants:
+            continue
         out.append({
-            "values": sorted(set(variants)),
+            "values": sorted(variants),
             "line": ln[:220],
             "lineno": lineno,
             "interim": _is_interim(ln),
             "year": _year_in_line(ln),
+            "unit": unit,
         })
     return out
 
@@ -273,33 +337,54 @@ def _flat_values(cands, metric_key):
     return out
 
 
+def _facts_for(clow, interim):
+    src = EXPECTED_FACTS_6M if interim else EXPECTED_FACTS
+    return (src.get(clow) or {})
+
+
 def select_value(company, metric_key, cands, interim, arbiter):
     vals = _flat_values(cands, metric_key)
     if not vals:
         return None
     clow = company.lower()
-    # 1) факт — ближайшее к подтверждённому значению
-    fact = (EXPECTED_FACTS.get(clow) or {}).get(metric_key)
+    # 1) факт — ближайшее к подтверждённому значению (годовые или 6-мес факты)
+    fact = _facts_for(clow, interim).get(metric_key)
     if fact is not None:
         pool = [(v, c) for v, c in vals if c["interim"] == interim] or vals
         v, c = min(pool, key=lambda t: abs(t[0] - fact))
         if abs(v - fact) / max(abs(fact), 1.0) < 0.35:
             return {"value": v, "source": "fact", "line": c["line"], "lineno": c["lineno"]}
-    # 2) эталонный диапазон
+    # 2) эталонный диапазон (годовые масштабы; для промежуточного периода —
+    #    только если факт за 6 мес не задан)
     rng = (EXPECTED_SCALE.get(clow) or {}).get(metric_key)
     if rng:
-        pool = [(v, c) for v, c in vals if rng[0] <= v <= rng[1] and c["interim"] == interim]
+        if interim:
+            pool = [(v, c) for v, c in vals if c["interim"]]
+        else:
+            pool = [(v, c) for v, c in vals if not c["interim"]]
         if not pool:
-            pool = [(v, c) for v, c in vals if rng[0] <= v <= rng[1]]
-        if pool:
+            pool = vals
+        in_rng = [(v, c) for v, c in pool if rng[0] <= v <= rng[1]]
+        if in_rng:
             center = (rng[0] + rng[1]) / 2.0
-            v, c = min(pool, key=lambda t: abs(t[0] - center))
+            v, c = min(in_rng, key=lambda t: abs(t[0] - center))
             return {"value": v, "source": "range", "line": c["line"], "lineno": c["lineno"]}
+        if not _facts_for(clow, interim):
+            return None  # для промежуточного периода без фактов не тянемся к годовым масштабам
     # 3) арбитраж моделью
     pick = arbiter(company, metric_key, vals, interim)
     if pick is not None:
         return pick
     return None
+
+
+ARBITER_RULES = (
+    "Правила выбора:\n"
+    "- строки с названиями сетей («Пятёрочка», «Перекрёсток», «Чижик») — это сегменты группы, а не группа в целом; для группы ищите строку с «Итого»;\n"
+    "- строки с упоминанием рекламы или упаковки — примечание о выручке с побочными доходами, это НЕ основная выручка отчёта о прибыли и убытке;\n"
+    "- отрицательное число (со знаком минус) — это убыток; не путайте его с положительными числами соседних колонок;\n"
+    "- если у числа две колонки (текущий и предыдущий период), выбирайте значение ТЕКУЩЕГО периода (более позднего года).\n"
+)
 
 
 def make_arbiter(log):
@@ -314,14 +399,16 @@ def make_arbiter(log):
             lines.append(c["line"])
             if len(lines) >= 8:
                 break
-        period = "за 6 мес / 9 мес / квартал" if interim else "за последний полный год"
+        period = ("за промежуточный период (6 месяцев текущего года)"
+                  if interim else "за последний полный отчётный год")
         prompt = (
             "Ты — арбитр финансовых данных. В отчёте компании «%s» найдено несколько чисел "
-            "для показателя «%s». Выбери значение %s.\n"
+            "для показателя «%s». Выбери значение %s.\n%s"
             "Строки отчёта:\n%s\n"
-            "Ответь только числом (в млн руб., если показатель в млн руб.; в процентах — если в процентах). "
-            "Если ни одно число не подходит — ответь НЕТ." %
-            (company, meta["label"], period, "\n".join("- " + s for s in lines))
+            "Ответь только числом (в млн руб., если показатель в млн руб.; в процентах — если в процентах; "
+            "убыток — со знаком минус). Если ни одно число не подходит — ответь НЕТ." %
+            (company, meta["label"], period, ARBITER_RULES,
+             "\n".join("- " + s for s in lines))
         )
         try:
             text = _chat_simple(prompt)
@@ -452,6 +539,13 @@ def run_job(job_id, companies, scenario, metric_keys, custom_metrics, user_query
             if key not in metric_keys:
                 metric_keys.append(key)
 
+        # период каждого документа: годовой или промежуточный (6 мес / квартал)
+        for comp in companies:
+            comp["doc_interim"] = is_interim_doc(comp["text"])
+            log("[DOC] %s: период %s" % (
+                comp["name"],
+                "промежуточный (6 месяцев / квартал)" if comp["doc_interim"] else "полный год"))
+
         # извлечение и выбор значений
         table = {}
         for mk in metric_keys:
@@ -461,14 +555,18 @@ def run_job(job_id, companies, scenario, metric_keys, custom_metrics, user_query
             row = {}
             for comp in companies:
                 cands = extract_candidates(comp["text"], mk)
-                annual = select_value(comp["name"], mk, cands, interim=False, arbiter=arbiter)
-                inter = select_value(comp["name"], mk, cands, interim=True, arbiter=arbiter)
+                # в годовом отчёте промежуточного значения нет, в промежуточном — годового
+                annual = None if comp["doc_interim"] else select_value(
+                    comp["name"], mk, cands, interim=False, arbiter=arbiter)
+                inter = select_value(
+                    comp["name"], mk, cands, interim=True, arbiter=arbiter) if comp["doc_interim"] else None
                 cell = {}
                 if annual:
                     cell["annual"] = annual["value"]
                     cell["source"] = annual["source"]
                 if inter:
                     cell["interim"] = inter["value"]
+                    cell["source"] = inter["source"]
                 row[comp["name"]] = cell or None
                 log("[SELECT] %s/%s: год=%s период=%s (%s)" % (
                     comp["name"], mk, cell.get("annual"), cell.get("interim"),
@@ -478,7 +576,7 @@ def run_job(job_id, companies, scenario, metric_keys, custom_metrics, user_query
         # данные для модели
         data = {"companies": [], "table": table}
         for comp in companies:
-            entry = {"name": comp["name"]}
+            entry = {"name": comp["name"], "period": "6 месяцев" if comp["doc_interim"] else "год"}
             if scenario in ("annual", "both"):
                 entry["plans"] = harvest_plans(comp["text"])
             entry["interim_context"] = [
@@ -492,6 +590,12 @@ def run_job(job_id, companies, scenario, metric_keys, custom_metrics, user_query
             "Ты — финансовый аналитик. Пользователь загрузил отчёты компаний.\n"
             "Запрос пользователя: «" + (user_query or "") + "»\n" +
             scen_text + "\n\n"
+            "Важно про данные:\n"
+            "- все денежные значения приведены к МИЛЛИОНАМ руб. (тысячные пересчитаны автоматически);\n"
+            "- убытки переданы отрицательными числами (например, у Магнита в 2025 и 1П2026 — убыток);\n"
+            "- период у каждой компании указан в поле period: у годовых отчётов — год, у промежуточных — 6 месяцев;\n"
+            "- не путайте значения за полный год и за промежуточный период — сравнивайте сопоставимые периоды;\n"
+            "- если у компании в таблице только interim — это данные за 6 месяцев, экстраполируйте аккуратно и с оговоркой.\n\n"
             "Извлечённые данные (JSON):\n" + json.dumps(data, ensure_ascii=False)[:12000] +
             "\n\nПравила: опирайся только на приведённые данные; если показателя нет — пиши «нет данных», "
             "не выдумывай; рост/падение считай по парам значений текущий/предыдущий период.\n"
