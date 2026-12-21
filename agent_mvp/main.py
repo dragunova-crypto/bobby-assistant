@@ -584,6 +584,7 @@ def _log_job(job_id, msg):
 def run_job(job_id, companies, scenario, metric_keys, custom_metrics, user_query):
     try:
         log = lambda m: _log_job(job_id, m)
+        log("[PIPE] конвейер 4.3 — извлечение с lookahead и периодом по имени файла")
         arbiter = make_arbiter(log)
 
         # регистрируем пользовательские показатели

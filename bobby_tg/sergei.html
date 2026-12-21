@@ -87,7 +87,7 @@
   <h1>&#128202; Серёга — аналитик</h1>
   <p class="sub">Анализ финансовых отчётов и документов компаний. Модель находит цифры,
     спорные случаи решает арбитр, результат собирается в отчёт.</p>
-  <p class="ver">Версия страницы: 5.0 (вкладки: финансовые отчёты / анализ документов)</p>
+  <p class="ver">Версия страницы: 5.1 (рисуем по частям: таблица / текст / графики)</p>
 
   <div class="tabs">
     <button class="tab active" data-tab="reports">&#128202; Финансовые отчёты</button>
@@ -133,7 +133,11 @@
       <div id="progressLog"></div>
     </div>
 
-    <div id="result"></div>
+    <div id="result">
+      <div id="resultTable"></div>
+      <div id="resultNarrative"></div>
+      <div id="resultChart"></div>
+    </div>
   </section>
 
   <!-- ============ ВКЛАДКА 2: АНАЛИЗ ДОКУМЕНТОВ ============ -->
@@ -270,7 +274,9 @@ go.addEventListener("click", async () => {
 
   go.disabled = true;
   document.getElementById("progressCard").hidden = false;
-  document.getElementById("result").innerHTML = "";
+  document.getElementById("resultTable").innerHTML = "";
+  document.getElementById("resultNarrative").innerHTML = "";
+  document.getElementById("resultChart").innerHTML = "";
   const log = document.getElementById("progressLog");
   log.textContent = "Старт анализа…";
   let jobId = null;
@@ -306,44 +312,66 @@ go.addEventListener("click", async () => {
 });
 
 function renderResult(res) {
-  const out = document.getElementById("result");
   const comps = res.companies || [];
-  let h = "";
-  if (res.narrative && res.narrative.summary)
-    h += '<div class="sec"><h3>Резюме</h3><div class="md">' + md(res.narrative.summary) + "</div></div>";
-  h += '<div class="card"><h2>Таблица показателей</h2><table><tr><th>Показатель</th>' +
-    comps.map(c => "<th>" + c + "</th>").join("") + "</tr>";
-  (res.metrics_used || []).forEach(label => {
-    const key = (METRICS.find(m => m[1] === label) || [])[0];
-    const row = key ? (res.table[key] || {}) : {};
-    h += "<tr><td><b>" + label + "</b></td>" + comps.map(c => {
-      const cell = row[c];
-      if (!cell || (cell.annual == null && cell.interim == null)) return "<td>—</td>";
-      let s = "";
-      if (cell.annual != null) {
-        s += '<span class="num' + (cell.annual < 0 ? " neg" : "") + '">' + fmt(cell.annual) + "</span>";
-        if (cell.source) s += '<span class="src">источник: ' + cell.source + "</span>";
-      }
-      if (cell.interim != null)
-        s += '<span class="src">период (6/9 мес): ' + fmt(cell.interim) + "</span>";
-      return "<td>" + s + "</td>";
-    }).join("") + "</tr>";
-  });
-  h += "</table></div>";
-  (res.narrative && res.narrative.sections || []).forEach(s => {
-    h += '<div class="sec"><h3>' + s.title + "</h3><div class='md'>" + md(s.text) + "</div></div>";
-  });
-  if (res.narrative && res.narrative.leaders && Object.keys(res.narrative.leaders).length) {
-    h += '<div class="sec lead"><h3>Лидеры по показателям</h3>';
-    for (const [m, c] of Object.entries(res.narrative.leaders))
-      h += "<div>" + m + ": <b>" + c + "</b></div>";
-    h += "</div>";
+
+  // --- Таблица показателей (рисуем сразу) ---
+  const tableEl = document.getElementById("resultTable");
+  if (res.table && res.metrics_used && comps.length) {
+    let h = '<div class="card"><h2>Таблица показателей</h2><table><tr><th>Показатель</th>' +
+      comps.map(c => "<th>" + c + "</th>").join("") + "</tr>";
+    res.metrics_used.forEach(label => {
+      const key = (METRICS.find(m => m[1] === label) || [])[0];
+      const row = key ? (res.table[key] || {}) : {};
+      h += "<tr><td><b>" + label + "</b></td>" + comps.map(c => {
+        const cell = row[c];
+        if (!cell || (cell.annual == null && cell.interim == null)) return "<td>—</td>";
+        let s = "";
+        if (cell.annual != null) {
+          s += '<span class="num' + (cell.annual < 0 ? " neg" : "") + '">' + fmt(cell.annual) + "</span>";
+          if (cell.source) s += '<span class="src">источник: ' + cell.source + "</span>";
+        }
+        if (cell.interim != null)
+          s += '<span class="src">период (6/9 мес): ' + fmt(cell.interim) + "</span>";
+        return "<td>" + s + "</td>";
+      }).join("") + "</tr>";
+    });
+    h += "</table></div>";
+    tableEl.innerHTML = h;
+  } else {
+    tableEl.innerHTML = '<div class="card"><p>Формируем таблицу…</p></div>';
   }
-  if (res.chart_png)
-    h += '<div class="card"><h2>Графики</h2><img id="chartImg" src="data:image/png;base64,' +
+
+  // --- Нара́тив (резюме + секции + лидеры) ---
+  const narrEl = document.getElementById("resultNarrative");
+  if (res.narrative) {
+    let h = "";
+    if (res.narrative.summary)
+      h += '<div class="sec"><h3>Резюме</h3><div class="md">' + md(res.narrative.summary) + "</div></div>";
+    (res.narrative.sections || []).forEach(s => {
+      h += '<div class="sec"><h3>' + s.title + "</h3><div class='md'>" + md(s.text) + "</div></div>";
+    });
+    if (res.narrative.leaders && Object.keys(res.narrative.leaders).length) {
+      h += '<div class="sec lead"><h3>Лидеры по показателям</h3>';
+      for (const [m, c] of Object.entries(res.narrative.leaders))
+        h += "<div>" + m + ": <b>" + c + "</b></div>";
+      h += "</div>";
+    }
+    narrEl.innerHTML = h;
+  } else {
+    narrEl.innerHTML = '<div class="card"><p>Формируем текст отчёта…</p></div>';
+  }
+
+  // --- Графики (рисуем если есть) ---
+  const chartEl = document.getElementById("resultChart");
+  if (res.chart_png) {
+    chartEl.innerHTML = '<div class="card"><h2>Графики</h2><img id="chartImg" src="data:image/png;base64,' +
       res.chart_png + '"></div>';
-  out.innerHTML = h;
-  out.scrollIntoView({ behavior: "smooth", block: "start" });
+  } else {
+    chartEl.innerHTML = '<div class="card"><p>Строим графики…</p></div>';
+  }
+
+  // Прокрутка к первому заполненному блоку
+  if (tableEl.innerHTML) tableEl.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 document.getElementById("reset").addEventListener("click", () => {
@@ -352,7 +380,9 @@ document.getElementById("reset").addEventListener("click", () => {
   document.querySelectorAll("#chips .chip").forEach(c =>
     c.classList.toggle("on", DEFAULT_ON.includes(c.dataset.k)));
   document.getElementById("progressCard").hidden = true;
-  document.getElementById("result").innerHTML = "";
+  document.getElementById("resultTable").innerHTML = "";
+  document.getElementById("resultNarrative").innerHTML = "";
+  document.getElementById("resultChart").innerHTML = "";
 });
 
 /* --- вкладка «Анализ документов» --- */
