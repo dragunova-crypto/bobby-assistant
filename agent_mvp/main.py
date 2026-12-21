@@ -443,7 +443,7 @@ def _post_chat(base_url, api_key, model, messages, timeout):
         return data["choices"][0]["message"]["content"]
 
 
-def _chat(messages, timeout=120.0, log=print):
+def _chat(messages, timeout=300.0, log=print):
     chain = []
     if BIG_MODEL_ENABLED and BIG_MODEL_API_KEY:
         chain.append(("big", lambda: _post_chat(BIG_MODEL_BASE_URL, BIG_MODEL_API_KEY,
