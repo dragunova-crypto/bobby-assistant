@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 # --- Пути ---
 BASE_DIR = Path(__file__).parent          # bobby_tg: server.py, core/, html-страницы
 GARY_DIR = BASE_DIR.parent                # gary_web (корень репозитория: витрина и страницы)
+STUDIO_DIR = GARY_DIR / "sites" / "studio_nataly"   # витрина «AI Студия Натали»
 SERGEI_DIR = GARY_DIR / "agent_mvp"       # здесь живёт main.py Серёги (анализ отчётов)
 
 # .env: сначала переменные Серёги, затем Боби (уже найденные не перезаписываем)
@@ -23,7 +24,8 @@ from gigachat import GigaChat
 
 CA_BUNDLE_PATH = BASE_DIR / "ca_bundle.pem"
 
-# Папка сайта «AI Студия Натали» (на ПК). На Рендере её нет — используем корень репозитория.
+# Папка сайта «AI Студия Натали» (на ПК). На Рендере её нет — используем
+# sites/studio_nataly из репозитория, затем bobby_tg (запасная заглушка).
 SITE_DIR = Path(os.environ.get(
     "SITE_DIR", str(Path.home() / "sites" / "AI studio Nataly")))
 
@@ -81,10 +83,10 @@ async def analytics_redirect():
     return RedirectResponse(url="/sergei.html")
 
 
-# --- Корень сайта: витрина (index_site.html / index.html / index_page.html) ---
+# --- Корень сайта: витрина студии, затем заглушка Боби ---
 @app.get("/")
 async def site_root():
-    for d in (SITE_DIR, GARY_DIR, BASE_DIR):
+    for d in (SITE_DIR, STUDIO_DIR, BASE_DIR):
         for name in SITE_HOME_CANDIDATES:
             f = d / name
             if f.is_file():
@@ -94,8 +96,9 @@ async def site_root():
 
 
 # --- Статика обычным маршрутом, без StaticFiles и его сюрпризов ---
-# Ищем файл в папке сайта, потом в bobby_tg, потом в корне репозитория, потом у Серёги.
-# Отдаём только веб-файлы — чтобы .env, .py и .pem не были доступны по ссылке.
+# Ищем файл в папке сайта, в витрине студии, в bobby_tg, в корне репозитория,
+# потом у Серёги (agent_mvp). Отдаём только веб-файлы — чтобы .env, .py и .pem
+# не были доступны по ссылке.
 WEB_EXT = {".html", ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg",
            ".gif", ".svg", ".ico", ".webp", ".mp3", ".mp4", ".woff", ".woff2", ".ttf"}
 
@@ -106,7 +109,7 @@ def find_file(rel: str) -> Path | None:
         return None
     if p.suffix.lower() not in WEB_EXT:
         return None
-    for d in (SITE_DIR, BASE_DIR, GARY_DIR, SERGEI_DIR):
+    for d in (SITE_DIR, STUDIO_DIR, BASE_DIR, GARY_DIR, SERGEI_DIR):
         full = (d / p).resolve()
         try:
             full.relative_to(d)
@@ -188,7 +191,7 @@ if __name__ == "__main__":
         return "(есть)" if path.is_file() else "(НЕ НАЙДЕН!)"
 
     home = None
-    for d in (SITE_DIR, GARY_DIR, BASE_DIR):
+    for d in (SITE_DIR, STUDIO_DIR, BASE_DIR):
         for name in SITE_HOME_CANDIDATES:
             f = d / name
             if f.is_file():
@@ -209,9 +212,11 @@ if __name__ == "__main__":
     ranvik = [k for k in os.environ if "RANVIK" in k.upper()]
     print(f"Ranvik : ключ {', '.join(ranvik) if ranvik else 'НЕ найден в .env'}")
     site_html = sorted(x.name for x in SITE_DIR.glob("*.html")) if SITE_DIR.is_dir() else []
+    studio_html = sorted(x.name for x in STUDIO_DIR.glob("*.html")) if STUDIO_DIR.is_dir() else []
     proj_html = sorted(x.name for x in BASE_DIR.glob("*.html"))
     print(f"HTML в папке сайта : {', '.join(site_html) if site_html else '—'}")
-    print(f"HTML в gary_web    : {', '.join(proj_html) if proj_html else '—'}")
+    print(f"HTML в studio_nataly: {', '.join(studio_html) if studio_html else '—'}")
+    print(f"HTML в bobby_tg    : {', '.join(proj_html) if proj_html else '—'}")
     print("Адрес  : http://127.0.0.1:8000")
     print(line)
 
