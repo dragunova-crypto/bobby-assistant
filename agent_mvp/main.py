@@ -1,5 +1,5 @@
 """
-Серёга — универсальный анализ документов, версия 4.2.
+Серёга — универсальный анализ документов, версия 4.3.
 
 Сценарии (выбирает пользователь на странице):
   annual   — сравнение за год с конкурентами, оценка потенциала, план развития;
@@ -91,7 +91,8 @@ METRICS = {
     "net_profit": {
         "label": "Чистая прибыль (убыток)", "units": "млн руб.",
         "synonyms": ["чистая прибыль", "чистый убыток", "прибыль за период",
-                     "убыток за период", "чистая (убыток)"],
+                     "убыток за период", "чистая (убыток)",
+                     "прибыль за год", "убыток за год"],
         "sanity": (-1_000_000, 10_000_000),
     },
     "operating_profit": {
@@ -141,6 +142,17 @@ STOP_PATTERNS = [
     r"упаковк",
     r"на\s+акцию",
     r"дивиденд",
+    r"купли-продаж",
+    r"цены\s+продажи",
+    r"сделк[аи]\s+продажи",
+    r"если\s+бы",
+    r"составил[аи]?\s+бы",
+    r"для\s+продажи",
+    r"возможн\w*\s+цен\w*\s+продажи",
+    r"перепродаж",
+    r"объединение\s+произошло",
+    r"приобретенн",
+    r"от\s+продажи\s+прав",
 ]
 
 INTERIM_MARKERS = ["6 мес", "полугод", "9 мес", "3 мес", "квартал", "полгода",
@@ -247,12 +259,52 @@ def _is_noise_line(line):
     return any(re.search(p, low) for p in STOP_PATTERNS)
 
 
-def is_interim_doc(text):
-    """Промежуточный отчёт (6 мес / квартал) или годовой."""
-    low = text[:6000].lower()
-    if any(k in low for k in DOC_INTERIM_KEYS):
+def is_interim_doc(text, filename=""):
+    """Промежуточный отчёт (6 мес / квартал) или годовой.
+    Сначала смотрим имя файла («6 мес» против «годовой»), затем текст:
+    титул промежуточного отчёта содержит «промежуточная … финансовая…»
+    в начале документа. Упоминания «шесть месяцев» в примечаниях годового
+    отчёта больше не считают документ промежуточным."""
+    name = (filename or "").lower()
+    if any(k in name for k in INTERIM_MARKERS):
         return True
-    return text.lower().count("промежуточн") >= 3
+    if "годов" in name or "12 мес" in name:
+        return False
+    head = text[:2000].lower()
+    if "промежуточн" in head and "финансов" in head:
+        return True
+    return False
+
+
+def _line_is_data_row(ln):
+    """Строка таблицы, почти целиком состоящая из чисел (название — на другой строке)."""
+    if not ln:
+        return False
+    digits = len(re.findall(r"[\d\u00A0 ]", ln))
+    return digits >= max(6, int(len(ln) * 0.5))
+
+
+def _numbers_below(lines, idx, span=4):
+    """Числа ближайшей строки-данных ниже: сначала чисто числовая строка,
+    иначе первая текстовая строка с числами. Годы (1900–2100) отбрасываются —
+    это даты периодов, а не значения. Возвращает (числа, номер строки)."""
+    fallback = None
+    for j in range(1, span + 1):
+        k = idx + j
+        if k >= len(lines):
+            break
+        nxt = lines[k].strip()
+        if len(nxt) < 3:
+            continue
+        nums = [v for v in _numbers_from_line(nxt)
+                if not (1900.0 <= v <= 2100.0 and float(v).is_integer())]
+        if not nums:
+            continue
+        if _line_is_data_row(nxt):
+            return nums, k + 1
+        if fallback is None:
+            fallback = (nums, k + 1)
+    return fallback if fallback is not None else ([], None)
 
 
 def extract_candidates(text, metric_key):
@@ -267,7 +319,8 @@ def extract_candidates(text, metric_key):
     money = meta["units"] == "млн руб."
     out = []
     unit = None  # 1000.0 — «в тысячах», 1.0 — «в миллионах», None — не определено
-    for lineno, line in enumerate(text.splitlines(), 1):
+    lines = text.splitlines()
+    for lineno, line in enumerate(lines, 1):
         ln = line.strip()
         if UNIT_TH.search(ln):
             unit = 1000.0
@@ -278,7 +331,11 @@ def extract_candidates(text, metric_key):
         low = ln.lower()
         if not any(s in low for s in syn):
             continue
-        nums = _numbers_from_line(ln)
+        nums, src_lineno = _numbers_from_line(ln), lineno
+        if not nums:
+            # название строки и её числа разнесены по строкам —
+            # берём числа ближайшей строки-данных ниже
+            nums, src_lineno = _numbers_below(lines, lineno)
         if not nums:
             continue
         variants = set()
@@ -297,7 +354,7 @@ def extract_candidates(text, metric_key):
         out.append({
             "values": sorted(variants),
             "line": ln[:220],
-            "lineno": lineno,
+            "lineno": src_lineno,
             "interim": _is_interim(ln),
             "year": _year_in_line(ln),
             "unit": unit,
@@ -541,7 +598,7 @@ def run_job(job_id, companies, scenario, metric_keys, custom_metrics, user_query
 
         # период каждого документа: годовой или промежуточный (6 мес / квартал)
         for comp in companies:
-            comp["doc_interim"] = is_interim_doc(comp["text"])
+            comp["doc_interim"] = is_interim_doc(comp["text"], comp.get("filename", ""))
             log("[DOC] %s: период %s" % (
                 comp["name"],
                 "промежуточный (6 месяцев / квартал)" if comp["doc_interim"] else "полный год"))
@@ -686,7 +743,8 @@ async def analyzereports_start(
         if not text.strip():
             raise HTTPException(400, "Не удалось извлечь текст из " + (f.filename or "файла"))
         cname = nm[i] if i < len(nm) and nm[i] else (f.filename or "Файл %d" % (i + 1))
-        companies.append({"name": cname[:60], "text": text})
+        companies.append({"name": cname[:60], "text": text,
+                          "filename": f.filename or ""})
 
     if not companies:
         raise HTTPException(400, "Не передано ни одного документа")
