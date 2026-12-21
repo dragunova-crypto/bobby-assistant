@@ -157,7 +157,7 @@ async def forward_to_sergei(request: Request):
             out["body"] += message.get("body", b"")
 
     await sergei_app(scope, receive, send)
-    headers = [(k.decode("latin-1"), v.decode("latin-1")) for k, v in out["headers"]]
+    headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in out["headers"]}
     return Response(out["body"], status_code=out["status"], headers=headers)
 
 
