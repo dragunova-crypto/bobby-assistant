@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Чат с Bobbi</title>
+<style>
+  :root { --bg:#0f1420; --panel:#1a2233; --accent:#4f8cff; --text:#e8ecf4; --muted:#8fa0bd; --ok:#39c07f; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:'Segoe UI', Arial, sans-serif; background:var(--bg); color:var(--text);
+         min-height:100vh; display:flex; flex-direction:column; align-items:center; padding:16px; }
+  .back { align-self:flex-start; color:var(--muted); text-decoration:none; font-size:15px; padding:6px 10px; border-radius:8px; }
+  .back:hover { color:var(--text); background:var(--panel); }
+  h1 { font-size:26px; margin:10px 0 4px; }
+  .sub { color:var(--muted); font-size:14px; margin-bottom:12px; text-align:center; }
+  .status { font-size:13px; color:var(--muted); margin-bottom:10px; }
+  .status .warn { color:#e6a23c; }
+  #idxBtn { display:none; margin-left:8px; }
+  #chat { width:100%; max-width:760px; background:var(--panel); border-radius:14px;
+          padding:16px; height:56vh; overflow-y:auto; display:flex; flex-direction:column; gap:10px; }
+  .msg { max-width:82%; padding:10px 14px; border-radius:12px; line-height:1.45; white-space:pre-wrap; }
+  .bot { background:#24304a; align-self:flex-start; border-bottom-left-radius:4px; }
+  .user { background:var(--accent); color:#fff; align-self:flex-end; border-bottom-right-radius:4px; }
+  .sys { align-self:center; color:var(--muted); font-size:13px; }
+  #btns { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; width:100%; max-width:760px; }
+  .qbtn { background:#24304a; color:var(--text); border:1px solid #35466b; padding:8px 14px;
+          border-radius:20px; cursor:pointer; font-size:14px; }
+  .qbtn:hover { border-color:var(--accent); }
+  .row { display:flex; gap:10px; width:100%; max-width:760px; margin-top:12px; }
+  #inp { flex:1; background:#24304a; border:1px solid #35466b; border-radius:10px;
+         color:var(--text); padding:12px 14px; font-size:15px; outline:none; }
+  #inp:focus { border-color:var(--accent); }
+  #send { background:var(--accent); color:#fff; border:none; border-radius:10px;
+          padding:12px 22px; font-size:15px; cursor:pointer; }
+  #send:disabled { opacity:.5; cursor:default; }
+  .panels { display:flex; gap:12px; width:100%; max-width:760px; margin-top:14px; flex-wrap:wrap; }
+  .panel { flex:1; min-width:260px; background:var(--panel); border-radius:12px; padding:12px 14px; }
+  .panel h3 { font-size:14px; color:var(--muted); margin-bottom:8px; }
+  .panel ul { list-style:none; font-size:13px; color:var(--text); }
+  .panel li { padding:3px 0; }
+  .src { color:var(--ok); font-size:12px; padding:2px 0; }
+</style>
+</head>
+<body>
+  <a class="back" href="/">&larr; AI Студия Натали</a>
+  <h1>🤝 Bobbi</h1>
+  <div class="sub">Ассистент компании: логистика и трудоустройство. Отвечает по базе знаний и указывает источник.</div>
+  <div class="status" id="status">Проверяю базу знаний&hellip;</div>
+  <div id="chat"></div>
+  <div id="btns"></div>
+  <div class="row">
+    <input id="inp" placeholder="Напишите сообщение&hellip;" autocomplete="off">
+    <button id="send">Отправить</button>
+  </div>
+  <div class="panels">
+    <div class="panel">
+      <h3>Что Bobbi помнит</h3>
+      <ul id="memList"><li>&mdash;</li></ul>
+      <button class="qbtn" id="resetBtn" style="margin-top:8px">Забыть всё</button>
+    </div>
+    <div class="panel">
+      <h3>Источники последнего ответа</h3>
+      <div id="srcList" class="src">&mdash;</div>
+    </div>
+  </div>
+
+<script>
+const chat   = document.getElementById('chat');
+const inp    = document.getElementById('inp');
+const send   = document.getElementById('send');
+const btns   = document.getElementById('btns');
+const status = document.getElementById('status');
+const memList = document.getElementById('memList');
+const srcList = document.getElementById('srcList');
+
+// user_id — постоянный для этого браузера: память Боби переживает перезагрузку страницы
+let UID = localStorage.getItem('bobby_uid');
+if (!UID) { UID = 'web-' + Date.now().toString(36) + Math.random().toString(36).slice(2,7);
+            localStorage.setItem('bobby_uid', UID); }
+
+function addMsg(text, cls) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.textContent = text;
+  chat.appendChild(d);
+  chat.scrollTop = chat.scrollHeight;
+}
+function addSys(text) { addMsg(text, 'sys'); }
+
+function renderButtons(list) {
+  btns.innerHTML = '';
+  (list || []).forEach(b => {
+    const el = document.createElement('button');
+    el.className = 'qbtn';
+    el.textContent = b;
+    el.onclick = () => doSend(b);
+    btns.appendChild(el);
+  });
+}
+
+function renderSources(sources) {
+  if (!sources || !sources.length) { srcList.innerHTML = '&mdash;'; return; }
+  srcList.innerHTML = sources.map(s => '&bull; ' + escapeHtml(String(s))).join('<br>');
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+async function loadMemory() {
+  try {
+    const r = await fetch('/bobby/memory?user_id=' + encodeURIComponent(UID));
+    const data = await r.json();
+    const items = data.facts || data.memory || [];
+    memList.innerHTML = items.length
+      ? items.map(f => '<li>' + escapeHtml(String(f)) + '</li>').join('')
+      : '<li>&mdash;</li>';
+  } catch(e) { memList.innerHTML = '<li>&mdash;</li>'; }
+}
+
+async function checkIndex() {
+  try {
+    const r = await fetch('/bobby/stats');
+    const data = await r.json();
+    const n = data.chunks ?? data.count ?? ((data.hr ?? 0) + (data.logistics ?? 0)) ?? 0;
+    if (n > 0) {
+      status.textContent = 'База знаний: ' + n + ' фрагментов ✓';
+      return true;
+    }
+    status.innerHTML = '<span class="warn">База знаний пуста — сначала индексация.</span>';
+    const b = document.createElement('button');
+    b.className = 'qbtn'; b.id = 'idxBtn'; b.style.display = 'inline';
+    b.textContent = 'Проиндексировать';
+    b.onclick = async () => {
+      b.disabled = true; b.textContent = 'Индексирую&hellip;';
+      try { await fetch('/bobby/index', {method:'POST'}); } catch(e) {}
+      b.disabled = false;
+      await checkIndex();
+    };
+    status.appendChild(b);
+    return false;
+  } catch(e) {
+    status.innerHTML = '<span class="warn">Сервер не отвечает. Запустите server.py и обновите страницу.</span>';
+    return false;
+  }
+}
+
+async function doSend(text) {
+  const t = (text ?? inp.value).trim();
+  if (!t) return;
+  addMsg(t, 'user');
+  inp.value = '';
+  send.disabled = true;
+  try {
+    const r = await fetch('/bobby/chat', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ user_id: UID, text: t })
+    });
+    const data = await r.json();
+    // адаптер: принимаем варианты поля ответа
+    const reply = data.reply ?? data.answer ?? data.message ?? '(пустой ответ сервера)';
+    const buttons = data.buttons ?? data.menu ?? null;
+    const sources = data.sources ?? data.docs ?? null;
+    addMsg(reply, 'bot');
+    if (buttons) renderButtons(buttons);
+    renderSources(sources);
+    loadMemory();
+  } catch(e) {
+    addSys('Ошибка соединения с сервером. Проверьте, что server.py запущен.');
+  }
+  send.disabled = false;
+  inp.focus();
+}
+
+send.onclick = () => doSend();
+inp.addEventListener('keydown', e => { if (e.key === 'Enter') doSend(); });
+
+document.getElementById('resetBtn').onclick = async () => {
+  try { await fetch('/bobby/reset', { method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ user_id: UID }) }); } catch(e) {}
+  chat.innerHTML = '';
+  srcList.innerHTML = '&mdash;';
+  loadMemory();
+  startChat();
+};
+
+async function startChat() {
+  // первое сообщение = приветствие и развилка ролей с сервера
+  await doSend('start');
+}
+
+(async () => {
+  await checkIndex();
+  await startChat();
+})();
+</script>
+</body>
+</html>

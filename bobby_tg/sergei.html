@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Анализ документов</title>
+<style>
+  :root{--bg:#0e0e15;--card:#1a1a24;--card2:#22222e;--line:#2e2e3e;--text:#e6e6f0;--muted:#9a9ab0;--accent:#6c5ce7;--accent2:#8b7cf7;--ok:#27ae60;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:'Segoe UI',Arial,sans-serif;line-height:1.5}
+  .wrap{max-width:1000px;margin:0 auto;padding:34px 20px 70px}
+  h1{font-size:28px;margin:6px 0 10px}
+  h2{font-size:20px;margin:0 0 14px}
+  h3{font-size:16px;margin:18px 0 10px}
+  .sub{color:var(--muted);margin:0 0 6px}
+  .ver{color:var(--muted);font-size:13px;margin:0 0 10px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;margin:18px 0}
+  .drop{border:2px dashed #3a3a4e;border-radius:12px;padding:38px;text-align:center;color:var(--muted);cursor:pointer;transition:.2s}
+  .drop:hover,.drop.drag{border-color:var(--accent);color:var(--text)}
+  .filerow{display:flex;gap:10px;align-items:center;margin-top:10px}
+  .filerow input[type=text]{flex:0 0 320px;background:#fff;color:#111;border:none;border-radius:8px;padding:8px 10px;font-size:14px}
+  .filerow .fn{color:var(--muted);font-size:12px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .filerow .rm{background:none;border:none;color:var(--muted);font-size:18px;cursor:pointer}
+  .scen-group{display:flex;flex-direction:column;gap:10px}
+  .scen{display:flex;gap:10px;align-items:flex-start;background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;cursor:pointer}
+  .scen input{margin-top:3px;accent-color:var(--accent)}
+  .scen b{display:block;font-size:15px}
+  .scen span{color:var(--muted);font-size:13px}
+  textarea{width:100%;min-height:96px;background:var(--card2);border:1px solid var(--line);border-radius:10px;color:var(--text);padding:12px;font-size:14px;resize:vertical}
+  textarea:focus{outline:none;border-color:var(--accent)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+  .chip{background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:999px;padding:7px 14px;font-size:13px;cursor:pointer;user-select:none;transition:.15s}
+  .chip.on{background:var(--accent);border-color:var(--accent)}
+  .chip.custom{border-style:dashed}
+  #customMetrics{display:none;width:100%;margin-top:10px;background:var(--card2);border:1px solid var(--line);border-radius:10px;color:var(--text);padding:10px 12px;font-size:14px}
+  .hint{color:var(--muted);font-size:13px;margin:10px 0 0}
+  .btns{display:flex;gap:12px;margin-top:18px}
+  button.primary{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:12px 26px;font-size:15px;cursor:pointer}
+  button.primary:disabled{opacity:.6;cursor:wait}
+  button.secondary{background:var(--card2);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:12px 26px;font-size:15px;cursor:pointer}
+  #status{margin-top:16px;padding:12px 16px;border-radius:10px;display:none;font-size:14px}
+  #status.ok{background:#15331f;color:#7bed9f;display:block}
+  #status.err{background:#3a1518;color:#ff9f9f;display:block}
+  #status.run{background:var(--card2);color:var(--text);display:block}
+  table{width:100%;border-collapse:collapse;margin-top:10px;font-size:14px}
+  th,td{border:1px solid var(--line);padding:9px 12px;text-align:left}
+  th{background:var(--card2)}
+  .num{text-align:right;white-space:nowrap}
+  .grow{color:#7bed9f}.fall{color:#ff9f9f}
+  .sect{margin-top:14px}
+  .sect h4{margin:0 0 6px;font-size:16px}
+  img.chart{max-width:100%;border-radius:10px;margin-top:12px;background:#fff}
+  .back{position:fixed;top:16px;left:16px;z-index:9999;background:#2a2a3d;color:#e0e0ff;padding:8px 14px;border-radius:10px;text-decoration:none;font-size:14px;border:1px solid #444a6b}
+</style>
+</head>
+<body>
+<a class="back" href="/">&larr; Главное меню</a>
+<div class="wrap">
+  <h1>&#128202; Анализ документов</h1>
+  <p class="sub">Загрузите отчёты компаний (PDF), выберите сценарий и показатели — модель найдёт цифры в документах (спорные случаи решает арбитр) и соберёт отчёт.</p>
+  <p class="ver">Версия страницы: 4.1 (сценарии: итоги года / прогноз / оба; показатели — чипы и ручной ввод)</p>
+
+  <div class="card">
+    <h2>Сценарий анализа</h2>
+    <div class="scen-group">
+      <label class="scen"><input type="radio" name="scenario" value="annual" checked>
+        <span><b>Итоги года</b><span>сравнение с конкурентами за год, оценка потенциала, план развития</span></span></label>
+      <label class="scen"><input type="radio" name="scenario" value="forecast">
+        <span><b>Прогноз</b><span>квартал, полугодие, 9 месяцев по году, прогноз итогов года, мероприятия</span></span></label>
+      <label class="scen"><input type="radio" name="scenario" value="both">
+        <span><b>Оба сценария</b><span>итоги года + потенциал и прогноз по текущему году параллельно</span></span></label>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Документы</h2>
+    <div class="drop" id="drop">Перетащите PDF или кликните, чтобы выбрать</div>
+    <input type="file" id="fileInput" accept=".pdf" multiple hidden>
+    <div id="names"></div>
+  </div>
+
+  <div class="card">
+    <h2>Ваш запрос</h2>
+    <textarea id="query" placeholder="Например: сравните компании по выручке и EBITDA за 2025 год, покажите, кто сильнее и какие риски"></textarea>
+
+    <h3>Показатели</h3>
+    <div class="chips" id="chips"></div>
+    <input type="text" id="customMetrics" placeholder="Свои показатели через запятую: маржа по чистой прибыли, число магазинов…">
+    <p class="hint">Чипы включаются и выключаются кликом. «Другое…» — впишите показатели вручную, модель дополнит ими перечень. Можно не отмечать ничего — тогда модель выберет показатели под ваш запрос сама.</p>
+
+    <div class="btns">
+      <button class="primary" id="go">Анализировать</button>
+      <button class="secondary" id="reset">Сбросить</button>
+    </div>
+    <div id="status"></div>
+  </div>
+
+  <div id="result"></div>
+</div>
+
+<script>
+const METRICS = [
+  ["sales","Объём продаж (товарооборот)"],
+  ["revenue","Выручка"],
+  ["ebitda","EBITDA"],
+  ["net_profit","Чистая прибыль (убыток)"],
+  ["operating_profit","Операционная прибыль"],
+  ["capex","Capex (кап. расходы)"],
+  ["debt","Долг (кредиты и займы)"],
+  ["avg_check","Средний чек"],
+  ["ebitda_margin","Рентабельность по EBITDA"]
+];
+const files = []; // {file, nameInput}
+
+const chipsBox = document.getElementById('chips');
+METRICS.forEach(([key,label])=>{
+  const c=document.createElement('div');c.className='chip';c.dataset.key=key;c.textContent=label;
+  c.onclick=()=>c.classList.toggle('on');
+  chipsBox.appendChild(c);
+});
+const custChip=document.createElement('div');custChip.className='chip custom';custChip.textContent='Другое…';
+const custInput=document.getElementById('customMetrics');
+custChip.onclick=()=>{custChip.classList.toggle('on');custInput.style.display=custChip.classList.contains('on')?'block':'none';if(custChip.classList.contains('on'))custInput.focus();};
+chipsBox.appendChild(custChip);
+
+const drop=document.getElementById('drop'),fi=document.getElementById('fileInput'),namesBox=document.getElementById('names');
+drop.onclick=()=>fi.click();
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('drag');};
+drop.ondragleave=()=>drop.classList.remove('drag');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');addFiles(e.dataTransfer.files);};
+fi.onchange=()=>{addFiles(fi.files);fi.value='';};
+
+function addFiles(list){
+  for(const f of list){
+    if(!f.name.toLowerCase().endsWith('.pdf'))continue;
+    const row=document.createElement('div');row.className='filerow';
+    const inp=document.createElement('input');inp.type='text';inp.placeholder='Название компании';
+    const fn=document.createElement('span');fn.className='fn';fn.textContent=f.name;
+    const rm=document.createElement('button');rm.className='rm';rm.textContent='\u00d7';
+    const item={file:f,nameInput:inp};
+    rm.onclick=()=>{files.splice(files.indexOf(item),1);row.remove();};
+    row.append(inp,fn,rm);namesBox.appendChild(row);files.push(item);
+  }
+}
+
+const st=document.getElementById('status');
+function setStatus(cls,text){st.className=cls;st.textContent=text;}
+document.getElementById('reset').onclick=()=>{
+  files.length=0;namesBox.innerHTML='';document.getElementById('result').innerHTML='';
+  document.getElementById('query').value='';custInput.value='';
+  custChip.classList.remove('on');custInput.style.display='none';
+  document.querySelectorAll('.chip.on').forEach(c=>c.classList.remove('on'));
+  setStatus('','');
+};
+
+document.getElementById('go').onclick=async()=>{
+  if(!files.length){setStatus('err','Добавьте хотя бы один PDF.');return;}
+  const sel=[...document.querySelectorAll('.chip.on')].map(c=>c.dataset.key).filter(k=>k);
+  const custom=custInput.value.trim();
+  if(!sel.length&&!custom&&!document.getElementById('query').value.trim()){
+    setStatus('err','Опишите запрос или выберите показатели.');return;
+  }
+  const names=files.map(f=>f.nameInput.value.trim()||f.file.name.replace(/\.pdf$/i,''));
+  const fd=new FormData();
+  fd.append('query',document.getElementById('query').value.trim());
+  fd.append('scenario',document.querySelector('input[name=scenario]:checked').value);
+  fd.append('metrics',JSON.stringify(sel));
+  fd.append('custom_metrics',custom);
+  fd.append('names',JSON.stringify(names));
+  files.forEach(f=>fd.append('files',f.file));
+  document.getElementById('go').disabled=true;
+  setStatus('run','Отправляю документы…');
+  try{
+    const r=await fetch('/analyzereports_start',{method:'POST',body:fd});
+    if(!r.ok){const t=await r.text();throw new Error('HTTP '+r.status+': '+t.slice(0,300));}
+    const {job_id}=await r.json();
+    poll(job_id);
+  }catch(e){
+    setStatus('err','Ошибка сервера: '+e.message);
+    document.getElementById('go').disabled=false;
+  }
+};
+
+async function poll(job_id){
+  let tick=0;
+  while(true){
+    await new Promise(s=>setTimeout(s,3000));
+    let j;
+    try{
+      const r=await fetch('/analysis_status/'+job_id);
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      j=await r.json();
+    }catch(e){
+      setStatus('run','Связь с сервером… (повтор)');
+      continue;
+    }
+    const last=(j.progress||[]).slice(-1)[0]||'';
+    setStatus('run','Прошло '+j.elapsed+' сек. '+last);
+    if(j.status==='done'){render(j.result);document.getElementById('go').disabled=false;return;}
+    if(j.status==='error'){setStatus('err','Ошибка анализа: '+(j.error||'неизвестно'));document.getElementById('go').disabled=false;return;}
+    tick++;
+  }
+}
+
+function fmt(v){
+  if(typeof v!=='number')return '\u2014';
+  return v.toLocaleString('ru-RU',{maximumFractionDigits:2});
+}
+
+function render(res){
+  const box=document.getElementById('result');
+  let html='<div class="card"><h2>\u2705 Готово</h2>';
+  html+='<p class="sub">Сценарий: '+({annual:'Итоги года',forecast:'Прогноз',both:'Оба сценария'}[res.scenario]||res.scenario)+
+        ' · Показатели: '+(res.metrics_used||[]).join(', ')+'</p>';
+  // таблица
+  html+='<h3>Таблица сравнения</h3><table><tr><th>Показатель</th>';
+  res.companies.forEach(c=>html+='<th>'+c+'</th>');
+  html+='</tr>';
+  Object.entries(res.table||{}).forEach(([mk,row])=>{
+    const meta=(METRICS.find(m=>m[0]===mk)||[mk,mk])[1];
+    html+='<tr><td>'+meta+'</td>';
+    res.companies.forEach(c=>{
+      const cell=(row||{})[c];
+      let s='';
+      if(cell&&typeof cell.annual==='number')s+=fmt(cell.annual);
+      else s+='\u2014';
+      if(cell&&typeof cell.interim==='number'){
+        s+=' <small>· период: '+fmt(cell.interim);
+        if(cell.prev)s+=' ('+(cell.growth>0?'+':'')+cell.growth.toFixed(1)+'%)';
+        s+='</small>';
+      }
+      html+='<td class="num">'+s+'</td>';
+    });
+    html+='</tr>';
+  });
+  html+='</table>';
+  if(res.chart_png)html+='<img class="chart" src="data:image/png;base64,'+res.chart_png+'">';
+  // текст отчёта
+  (res.narrative&&res.narrative.sections||[]).forEach(s=>{
+    html+='<div class="sect"><h4>'+s.title+'</h4><div>'+s.text.replace(/\n/g,'<br>')+'</div></div>';
+  });
+  if(res.narrative&&res.narrative.summary)html+='<div class="sect"><h4>Итог</h4><div>'+res.narrative.summary+'</div></div>';
+  html+='</div>';
+  box.innerHTML=html;
+  box.scrollIntoView({behavior:'smooth'});
+}
+</script>
+</body>
+</html>

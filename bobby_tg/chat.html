@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Чат с Gary</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      background-color: #0d1117;
+      color: #e6edf3;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      display: flex;
+      justify-content: center;
+      padding: 20px;
+      min-height: 100vh;
+    }
+
+    .chat-container {
+      width: 100%;
+      max-width: 640px;
+      height: 90vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .home-link {
+      display: inline-block;
+      align-self: flex-start;
+      margin-bottom: 8px;
+      color: #8b949e;
+      text-decoration: none;
+      font-size: 0.95rem;
+      transition: color 0.2s;
+    }
+
+    .home-link:hover {
+      color: #58a6ff;
+    }
+
+    .chat-header {
+      text-align: center;
+      padding: 16px 0;
+      border-bottom: 1px solid #21262d;
+      margin-bottom: 16px;
+    }
+
+    .chat-header h1 {
+      font-size: 1.5rem;
+      background: linear-gradient(135deg, #58a6ff, #bc8cff);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    #log {
+      flex: 1;
+      overflow-y: auto;
+      background-color: #161b22;
+      border: 1px solid #21262d;
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .msg {
+      padding: 12px 16px;
+      border-radius: 10px;
+      max-width: 85%;
+      line-height: 1.5;
+      word-wrap: break-word;
+      white-space: pre-wrap;
+    }
+
+    .msg.user {
+      background-color: #1f6feb33;
+      align-self: flex-end;
+      margin-left: auto;
+      border: 1px solid #1f6feb55;
+    }
+
+    .msg.bot {
+      background-color: #21262d;
+      align-self: flex-start;
+      border: 1px solid #21262d;
+    }
+
+    .input-area {
+      display: flex;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    #message-input {
+      flex: 1;
+      padding: 12px 16px;
+      background-color: #161b22;
+      border: 1px solid #21262d;
+      border-radius: 10px;
+      color: #e6edf3;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      font-size: 1rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    #message-input::placeholder {
+      color: #8b949e;
+    }
+
+    #message-input:focus {
+      border-color: #58a6ff;
+    }
+
+    #send-btn {
+      padding: 12px 24px;
+      background: linear-gradient(135deg, #58a6ff, #bc8cff);
+      border: none;
+      border-radius: 10px;
+      color: #ffffff;
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.2s, transform 0.1s;
+      white-space: nowrap;
+    }
+
+    #send-btn:hover:not(:disabled) {
+      opacity: 0.85;
+    }
+
+    #send-btn:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    #send-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    #log::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    #log::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    #log::-webkit-scrollbar-thumb {
+      background-color: #30363d;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div class="chat-container">
+    <a class="home-link" href="/">&larr; AI Студия Натали</a>
+    <div class="chat-header">
+      <h1>&#129302; Gary</h1>
+    </div>
+
+    <div id="log"></div>
+
+    <div class="input-area">
+      <input
+        type="text"
+        id="message-input"
+        placeholder="Спросите Gary..."
+        autocomplete="off"
+      />
+      <button id="send-btn">Отправить</button>
+    </div>
+  </div>
+
+  <script>
+    const API = "";
+
+    const log = document.getElementById("log");
+    const input = document.getElementById("message-input");
+    const sendBtn = document.getElementById("send-btn");
+
+    // ---------- user_id для общей памяти ----------
+    let uid = localStorage.getItem("nataly_uid");
+    if (!uid) {
+      uid = "u_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+      localStorage.setItem("nataly_uid", uid);
+    }
+
+    function addMessage(text, className) {
+      const msg = document.createElement("div");
+      msg.className = "msg " + className;
+      msg.textContent = text;
+      log.appendChild(msg);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    // Приветствие Gary при каждом открытии страницы
+    addMessage(
+      "Привет! Я Gary — цифровой помощник AI Студии Натали. " +
+      "Помогаю с идеями, текстами и вопросами про ИИ. " +
+      "Например, могу придумать рецепт из ваших продуктов и нарисовать блюдо. " +
+      "С чего начнём?",
+      "bot"
+    );
+
+    function isOnlyWhitespace(str) {
+      return /^\s*$/.test(str);
+    }
+
+    async function sendMessage() {
+      const text = input.value.trim();
+
+      if (isOnlyWhitespace(text)) return;
+
+      addMessage(text, "user");
+      input.value = "";
+      sendBtn.disabled = true;
+
+      try {
+        const response = await fetch(API + "/chat", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ message: text, user_id: uid })
+        });
+
+        const data = await response.json();
+        addMessage(data.reply, "bot");
+      } catch (err) {
+        addMessage("Сервер не отвечает. Попробуйте позже.", "bot");
+      } finally {
+        sendBtn.disabled = false;
+        input.focus();
+      }
+    }
+
+    sendBtn.addEventListener("click", sendMessage);
+
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+  </script>
+</body>
+</html>
