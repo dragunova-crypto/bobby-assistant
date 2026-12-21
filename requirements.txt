@@ -1,0 +1,14 @@
+# gary_bot v4.0 — зависимости для Render и локального запуска
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic
+python-dotenv
+requests
+pymupdf
+pdfplumber
+matplotlib
+numpy
+pandas
+chromadb
+gigachat
